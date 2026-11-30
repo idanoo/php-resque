@@ -7,7 +7,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
     - name: Install composer
-      run: apt-get update -yq && apt-get install git wget procps unzip -y && pecl install -o -f redis && rm -rf /tmp/pear && docker-php-ext-enable redis && wget https://getcomposer.org/composer.phar && php composer.phar install --dev
+      run: apt-get update -yq && apt-get install git wget procps unzip -y && wget -q https://github.com/php/pie/releases/latest/download/pie.phar -O /usr/local/bin/pie && chmod +x /usr/local/bin/pie && pie install phpredis/phpredis && wget https://getcomposer.org/composer.phar && php composer.phar install --dev
     - name: Validate composer.json and composer.lock
       run: php composer.phar validate --strict
     - name: Install dependencies
@@ -22,13 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php_version: [8.4, 8.5]
+        php_version: ['8.4', '8.5']
         backend:
         - name: redis
-          image: redis:8.4
+          image: redis:8.12
           health_cmd: redis-cli ping
         - name: valkey
-          image: valkey/valkey:9.1
+          image: valkey/valkey:9.2
           health_cmd: valkey-cli ping
     services:
       redis:
@@ -42,7 +42,7 @@ jobs:
     - uses: actions/checkout@v6
 
     - name: Install composer
-      run: apt-get update -yq && apt-get install git wget procps unzip -y && pecl install -o -f redis && rm -rf /tmp/pear && docker-php-ext-enable redis && docker-php-ext-install pcntl && wget https://getcomposer.org/composer.phar && php composer.phar install --dev
+      run: apt-get update -yq && apt-get install git wget procps unzip -y && wget -q https://github.com/php/pie/releases/latest/download/pie.phar -O /usr/local/bin/pie && chmod +x /usr/local/bin/pie && pie install phpredis/phpredis && docker-php-ext-install pcntl && wget https://getcomposer.org/composer.phar && php composer.phar install --dev
 
     - name: Run PHP ${{ matrix.php_version }} Unit Tests against ${{ matrix.backend.image }}
       run: php vendor/bin/phpunit --configuration phpunit.xml

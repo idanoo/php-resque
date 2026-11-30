@@ -1,3 +1,8 @@
+# 3.5.2 (2026-11-30)
+- Lint against PHP 8.6 in mago
+- Install `ext-redis` in CI with PIE instead of PECL
+- Update the dev toolchain to PHPUnit 13.4.8
+
 # 3.5.1 (2026-10-24)
 - Update `carthage-software/mago` to 1.58 and lint against PHP 8.5
 - Update the dev toolchain to PHPUnit 13.4

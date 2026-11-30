@@ -1,4 +1,4 @@
-php-version = "8.5"
+php-version = "8.6"
 
 [source]
 paths = ["src", "tests"]
