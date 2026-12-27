@@ -9,6 +9,7 @@
 - Fix a rejected enqueue leaving the connection inside `MULTI`, breaking the commands after it
 - Fix a failure being stored as an empty string when its message was not valid UTF-8
 - Fix `Resque::dequeue()` removing jobs whose arguments had the same values under other keys, or different nested values, or whose ID only looked numerically equal
+- Clear the remaining mago lint warnings (`isset()`, `else` clauses, loose comparisons) and disable `no-boolean-flag-parameter`, as `Worker::queues($fetch)` is public API
 
 # 3.5.2 (2026-11-30)
 - Lint against PHP 8.6 in mago

@@ -454,6 +454,9 @@ class JobTest extends TestCase
             'same values under other keys' => [['foo' => 2, 'bar' => 1], ['foo' => 1, 'bar' => 2]],
             'only some of the arguments' => [['foo' => 1], ['foo' => 1, 'bar' => 2]],
             'different nested values' => [['ids' => [1, 2]], ['ids' => [3, 4]]],
+            'strings only equal as numbers' => [['ref' => '007'], ['ref' => '7']],
+            'true and a truthy string' => [['force' => true], ['force' => 'yes']],
+            'an object that cannot be a string' => [['at' => 'now'], ['at' => new \stdClass()]],
         ];
     }
 

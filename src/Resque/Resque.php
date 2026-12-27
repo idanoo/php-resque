@@ -64,11 +64,9 @@ class Resque
             return self::$redis;
         }
 
-        if (is_callable(self::$redisServer)) {
-            self::$redis = call_user_func(self::$redisServer, self::$redisDatabase);
-        } else {
-            self::$redis = new \Resque\Redis(self::$redisServer, self::$redisDatabase);
-        }
+        self::$redis = is_callable(self::$redisServer)
+            ? call_user_func(self::$redisServer, self::$redisDatabase)
+            : new \Resque\Redis(self::$redisServer, self::$redisDatabase);
 
         return self::$redis;
     }
@@ -170,9 +168,9 @@ class Resque
     {
         if (count($items) > 0) {
             return self::removeItems($queue, $items);
-        } else {
-            return self::removeList($queue);
         }
+
+        return self::removeList($queue);
     }
 
     /**
@@ -312,20 +310,19 @@ class Resque
         $requeueQueue = $tempQueue . ':requeue';
 
         // move each item from original queue to temp queue and process it
-        $finished = false;
-        while (!$finished) {
+        while (true) {
             $string = self::redis()->rpoplpush($originalQueue, self::redis()->getPrefix() . $tempQueue);
-
-            if ($string) {
-                if (self::matchItem($string, $items)) {
-                    self::redis()->rpop($tempQueue);
-                    $counter++;
-                } else {
-                    self::redis()->rpoplpush($tempQueue, self::redis()->getPrefix() . $requeueQueue);
-                }
-            } else {
-                $finished = true;
+            if (!$string) {
+                break;
             }
+
+            if (self::matchItem($string, $items)) {
+                self::redis()->rpop($tempQueue);
+                $counter++;
+                continue;
+            }
+
+            self::redis()->rpoplpush($tempQueue, self::redis()->getPrefix() . $requeueQueue);
         }
 
         // move back from temp queue to original queue
@@ -363,29 +360,50 @@ class Resque
         foreach ($items as $key => $val) {
             // class name only  ex: item[0] = ['class']
             if (is_numeric($key)) {
-                if ($decoded['class'] == $val) {
+                if ($decoded['class'] === $val) {
                     return true;
                 }
-                // class name with args , example: item[0] = ['class' => {'foo' => 1, 'bar' => 2}]
-            } elseif (is_array($val)) {
+
+                continue;
+            }
+
+            // class name with args , example: item[0] = ['class' => {'foo' => 1, 'bar' => 2}]
+            if (is_array($val)) {
                 $decodedArgs = (array)$decoded['args'][0];
                 if (
-                    $decoded['class'] == $key
+                    $decoded['class'] === $key
                     && count($decodedArgs) > 0
-                    // Loose, so that neither the order of the keys nor '1' against 1 matters
-                    && $decodedArgs == $val
+                    && self::comparableArgs($decodedArgs) === self::comparableArgs($val)
                 ) {
                     return true;
                 }
-                // class name with ID, example: item[0] = ['class' => 'id']
-            } else {
-                // As strings, or two different IDs like 0e12 and 0e34 would both compare as zero
-                if ($decoded['class'] == $key && (string)($decoded['id'] ?? '') === (string)$val) {
-                    return true;
-                }
+
+                continue;
+            }
+
+            // class name with ID, example: item[0] = ['class' => 'id']
+            // As strings, or two different IDs like 0e12 and 0e34 would both compare as zero
+            if ($decoded['class'] === $key && (string)($decoded['id'] ?? '') === (string)$val) {
+                return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Arguments for `===` to compare, whatever their key order and with 1 the same as '1'.
+     * `==` would do both, but also take '007' for '7' and 0e12 for 0e34.
+     */
+    private static function comparableArgs(array $args): array
+    {
+        ksort($args, SORT_STRING);
+
+        return array_map(static fn($arg) => match (true) {
+            is_array($arg) => self::comparableArgs($arg),
+            // Never equal to anything decoded from JSON, and a cast would throw without a __toString()
+            is_object($arg) => $arg,
+            default => (string)$arg,
+        }, $args);
     }
 
     /**
@@ -402,7 +420,7 @@ class Resque
     {
         $counter = self::size($queue);
         $result = self::redis()->del('queue:' . $queue);
-        return ($result == 1) ? $counter : 0;
+        return ($result === 1) ? $counter : 0;
     }
 
     /*
