@@ -64,11 +64,9 @@ class Resque
             return self::$redis;
         }
 
-        if (is_callable(self::$redisServer)) {
-            self::$redis = call_user_func(self::$redisServer, self::$redisDatabase);
-        } else {
-            self::$redis = new \Resque\Redis(self::$redisServer, self::$redisDatabase);
-        }
+        self::$redis = is_callable(self::$redisServer)
+            ? call_user_func(self::$redisServer, self::$redisDatabase)
+            : new \Resque\Redis(self::$redisServer, self::$redisDatabase);
 
         return self::$redis;
     }
@@ -111,7 +109,9 @@ class Resque
      * @param string $queue The name of the queue to add the job to
      * @param array $item Job description as an array to be JSON encoded
      *
-     * @return bool
+     * @return bool False if the item cannot be JSON encoded
+     *
+     * @throws \Resque\RedisException if the job was not accepted
      */
     public static function push(string $queue, array $item): bool
     {
@@ -121,13 +121,21 @@ class Resque
         }
 
         $redis = self::redis();
-        $redis->multi();
-        $redis->sadd('queues', $queue);
-        $redis->rpush('queue:' . $queue, $encodedItem);
-        $result = $redis->exec();
+        try {
+            $redis->multi();
+            $redis->sadd('queues', $queue);
+            $redis->rpush('queue:' . $queue, $encodedItem);
+            $result = $redis->exec();
+            if (!is_array($result) || (int)($result[1] ?? 0) < 1) {
+                throw new RedisException('Error communicating with Redis: RPUSH was rejected');
+            }
+        } catch (RedisException $e) {
+            // Still inside the MULTI, or holding on to the error, it would break the next command
+            $redis->close();
+            throw $e;
+        }
 
-        // Return true if the job was pushed to the queue, otherwise false
-        return !(!is_array($result) || count($result) < 2 || (int)$result[1] < 1);
+        return true;
     }
 
     /**
@@ -160,9 +168,9 @@ class Resque
     {
         if (count($items) > 0) {
             return self::removeItems($queue, $items);
-        } else {
-            return self::removeList($queue);
         }
+
+        return self::removeList($queue);
     }
 
     /**
@@ -195,7 +203,8 @@ class Resque
             $list[] = 'queue:' . $queue;
         }
 
-        $item = self::redis()->blpop($list, (int)$timeout);
+        // Rounded up, as 0 would block forever and Redis before 6 only takes whole seconds
+        $item = self::redis()->blpop($list, (int)ceil((float)$timeout));
 
         if (!$item) {
             return false;
@@ -301,20 +310,19 @@ class Resque
         $requeueQueue = $tempQueue . ':requeue';
 
         // move each item from original queue to temp queue and process it
-        $finished = false;
-        while (!$finished) {
+        while (true) {
             $string = self::redis()->rpoplpush($originalQueue, self::redis()->getPrefix() . $tempQueue);
-
-            if ($string) {
-                if (self::matchItem($string, $items)) {
-                    self::redis()->rpop($tempQueue);
-                    $counter++;
-                } else {
-                    self::redis()->rpoplpush($tempQueue, self::redis()->getPrefix() . $requeueQueue);
-                }
-            } else {
-                $finished = true;
+            if (!$string) {
+                break;
             }
+
+            if (self::matchItem($string, $items)) {
+                self::redis()->rpop($tempQueue);
+                $counter++;
+                continue;
+            }
+
+            self::redis()->rpoplpush($tempQueue, self::redis()->getPrefix() . $requeueQueue);
         }
 
         // move back from temp queue to original queue
@@ -352,27 +360,50 @@ class Resque
         foreach ($items as $key => $val) {
             // class name only  ex: item[0] = ['class']
             if (is_numeric($key)) {
-                if ($decoded['class'] == $val) {
+                if ($decoded['class'] === $val) {
                     return true;
                 }
-                // class name with args , example: item[0] = ['class' => {'foo' => 1, 'bar' => 2}]
-            } elseif (is_array($val)) {
+
+                continue;
+            }
+
+            // class name with args , example: item[0] = ['class' => {'foo' => 1, 'bar' => 2}]
+            if (is_array($val)) {
                 $decodedArgs = (array)$decoded['args'][0];
                 if (
-                    $decoded['class'] == $key
+                    $decoded['class'] === $key
                     && count($decodedArgs) > 0
-                    && count(array_diff($decodedArgs, $val)) == 0
+                    && self::comparableArgs($decodedArgs) === self::comparableArgs($val)
                 ) {
                     return true;
                 }
-                // class name with ID, example: item[0] = ['class' => 'id']
-            } else {
-                if ($decoded['class'] == $key && $decoded['id'] == $val) {
-                    return true;
-                }
+
+                continue;
+            }
+
+            // class name with ID, example: item[0] = ['class' => 'id']
+            // As strings, or two different IDs like 0e12 and 0e34 would both compare as zero
+            if ($decoded['class'] === $key && (string)($decoded['id'] ?? '') === (string)$val) {
+                return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Arguments for `===` to compare, whatever their key order and with 1 the same as '1'.
+     * `==` would do both, but also take '007' for '7' and 0e12 for 0e34.
+     */
+    private static function comparableArgs(array $args): array
+    {
+        ksort($args, SORT_STRING);
+
+        return array_map(static fn($arg) => match (true) {
+            is_array($arg) => self::comparableArgs($arg),
+            // Never equal to anything decoded from JSON, and a cast would throw without a __toString()
+            is_object($arg) => $arg,
+            default => (string)$arg,
+        }, $args);
     }
 
     /**
@@ -389,7 +420,7 @@ class Resque
     {
         $counter = self::size($queue);
         $result = self::redis()->del('queue:' . $queue);
-        return ($result == 1) ? $counter : 0;
+        return ($result === 1) ? $counter : 0;
     }
 
     /*

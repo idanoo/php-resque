@@ -159,18 +159,18 @@ class Worker
                         'Starting blocking with timeout of {interval}',
                         ['interval' => $interval],
                     );
-                    $this->updateProcLine(
-                        'Waiting for ' . implode(',', $this->queues) . ' with blocking timeout ' . $interval
-                    );
-                } else {
-                    $this->updateProcLine('Waiting for ' . implode(',', $this->queues) . ' with interval ' . $interval);
                 }
+                $this->updateProcLine(
+                    'Waiting for ' . implode(',', $this->queues)
+                    . ($blocking === true ? ' with blocking timeout ' : ' with interval ') . $interval
+                );
 
                 try {
                     $job = $this->reserve($blocking, $interval);
                 } catch (RedisException $e) {
                     // An interval of 0 means "make one pass and stop", so let it surface.
-                    if ($interval == 0) {
+                    // Cast as `INTERVAL` arrives from the environment as a string.
+                    if ((float)$interval === 0.0) {
                         throw $e;
                     }
 
@@ -184,7 +184,7 @@ class Worker
                         ['interval' => $interval, 'error' => $e->getMessage()],
                     );
                     $this->updateProcLine('Waiting for Redis to come back');
-                    usleep((int)$interval * 1_000_000);
+                    $this->sleepFor($interval);
 
                     continue;
                 }
@@ -192,11 +192,11 @@ class Worker
 
             if (!$job) {
                 // For an interval of 0, break now - helps with unit testing etc
-                if ($interval == 0) {
+                if ((float)$interval === 0.0) {
                     break;
                 }
 
-                if ($blocking === false) {
+                if ($blocking === false || $this->paused) {
                     // If no job was found, we sleep for $interval before continuing and checking again
                     $this->logger->log(
                         \Psr\Log\LogLevel::INFO,
@@ -204,59 +204,88 @@ class Worker
                         ['interval' => $interval],
                     );
 
-                    if ($this->paused) {
-                        $this->updateProcLine('Paused');
-                    } else {
-                        $this->updateProcLine('Waiting for ' . implode(',', $this->queues));
-                    }
+                    $this->updateProcLine($this->paused ? 'Paused' : 'Waiting for ' . implode(',', $this->queues));
 
-                    usleep($interval * 1_000_000);
+                    $this->sleepFor($interval);
                 }
 
                 continue;
             }
 
-            $this->logger->log(\Psr\Log\LogLevel::NOTICE, 'Starting work on {job}', ['job' => $job]);
-            Event::trigger('beforeFork', $job);
-            $this->workingOn($job);
-
-            $this->child = $this->forkPerJob ? Resque::fork() : false;
-
-            // Forked and we're the child. Run the job.
-            if ($this->child === 0 || $this->child === false) {
-                $status = 'Processing ' . $job->queue
-                    . ' (' . ($job->payload['class'] ?? '') . ') since '
-                    . date('Y-m-d H:i:s');
-                $this->updateProcLine($status);
-                $this->logger->log(\Psr\Log\LogLevel::INFO, $status);
-                /** @noinspection PhpParamsInspection */
-                $this->perform($job);
-                if ($this->child === 0) {
-                    exit(0);
-                }
-            }
-
-            if ($this->child > 0) {
-                // Parent process, sit and wait
-                $status = 'Forked ' . $this->child . ' at ' . date('Y-m-d H:i:s');
-                $this->updateProcLine($status);
-                $this->logger->log(\Psr\Log\LogLevel::INFO, $status);
-
-                // Wait until the child process finishes before continuing
-                pcntl_wait($status);
-                $exitStatus = pcntl_wexitstatus($status);
-                if ($exitStatus !== 0) {
-                    $job->fail(new \Resque\Job\DirtyExitException(
-                        'Job exited with exit code ' . $exitStatus
-                    ));
-                }
-            }
-
-            $this->child = null;
-            $this->doneWorking();
+            $this->runJob($job);
         }
 
         $this->unregisterWorker();
+    }
+
+    /**
+     * Run a reserved job, in a forked child unless forking is off or unavailable
+     */
+    private function runJob(\Resque\Job\Job $job): void
+    {
+        $this->logger->log(\Psr\Log\LogLevel::NOTICE, 'Starting work on {job}', ['job' => $job]);
+        Event::trigger('beforeFork', $job);
+        $this->workingOn($job);
+
+        $this->child = $this->forkPerJob ? Resque::fork() : false;
+
+        // Forked and we're the child. Run the job.
+        if ($this->child === 0 || $this->child === false) {
+            $status = 'Processing ' . $job->queue
+                . ' (' . ($job->payload['class'] ?? '') . ') since '
+                . date('Y-m-d H:i:s');
+            $this->updateProcLine($status);
+            $this->logger->log(\Psr\Log\LogLevel::INFO, $status);
+            /** @noinspection PhpParamsInspection */
+            $this->perform($job);
+            if ($this->child === 0) {
+                exit(0);
+            }
+        }
+
+        if ($this->child > 0) {
+            // Parent process, sit and wait
+            $status = 'Forked ' . $this->child . ' at ' . date('Y-m-d H:i:s');
+            $this->updateProcLine($status);
+            $this->logger->log(\Psr\Log\LogLevel::INFO, $status);
+
+            $this->waitForChild($job, $this->child);
+        }
+
+        $this->child = null;
+        $this->doneWorking();
+    }
+
+    /**
+     * Wait for a forked job to finish, failing it if it did not exit cleanly
+     */
+    private function waitForChild(\Resque\Job\Job $job, int $pid): void
+    {
+        // A signal interrupts the wait so that its handler can run, which may well kill the child
+        $status = 0;
+        do {
+            $waited = pcntl_waitpid($pid, $status);
+        } while ($waited === -1 && pcntl_get_last_error() === PCNTL_EINTR);
+
+        // Reaped, so its PID is no longer ours to signal
+        $this->child = null;
+
+        $reason = match (true) {
+            pcntl_wifsignaled($status) => 'Job was killed by signal ' . pcntl_wtermsig($status),
+            pcntl_wexitstatus($status) !== 0 => 'Job exited with exit code ' . pcntl_wexitstatus($status),
+            default => null,
+        };
+        if ($reason !== null) {
+            $job->fail(new \Resque\Job\DirtyExitException($reason));
+        }
+    }
+
+    /**
+     * Sleep for an interval in seconds, which may be fractional, and is a string if it came from INTERVAL
+     */
+    private function sleepFor($interval): void
+    {
+        usleep((int)($interval * 1_000_000));
     }
 
     /**
@@ -293,20 +322,28 @@ class Worker
             return false;
         }
 
+        if ($blocking === true && $queues === []) {
+            // `*` before any queue exists. BLPOP needs at least one, so wait the timeout out here.
+            $this->sleepFor($timeout);
+            return false;
+        }
+
         if ($blocking === true) {
             $job = \Resque\Job\Job::reserveBlocking($queues, $timeout);
             if (!is_null($job)) {
                 $this->logger->log(\Psr\Log\LogLevel::INFO, 'Found job on {queue}', ['queue' => $job->queue]);
                 return $job;
             }
-        } else {
-            foreach ($queues as $queue) {
-                $this->logger->log(\Psr\Log\LogLevel::INFO, 'Checking {queue} for jobs', ['queue' => $queue]);
-                $job = \Resque\Job\Job::reserve($queue);
-                if (!is_null($job)) {
-                    $this->logger->log(\Psr\Log\LogLevel::INFO, 'Found job on {queue}', ['queue' => $job->queue]);
-                    return $job;
-                }
+
+            return false;
+        }
+
+        foreach ($queues as $queue) {
+            $this->logger->log(\Psr\Log\LogLevel::INFO, 'Checking {queue} for jobs', ['queue' => $queue]);
+            $job = \Resque\Job\Job::reserve($queue);
+            if (!is_null($job)) {
+                $this->logger->log(\Psr\Log\LogLevel::INFO, 'Found job on {queue}', ['queue' => $job->queue]);
+                return $job;
             }
         }
 
@@ -327,7 +364,7 @@ class Worker
      */
     public function queues(bool $fetch = true): array
     {
-        if (!in_array('*', $this->queues, strict: true) || $fetch == false) {
+        if (!in_array('*', $this->queues, strict: true) || $fetch === false) {
             return $this->queues;
         }
 
@@ -393,12 +430,19 @@ class Worker
         // which incurs per-statement overhead on the worker's hot path.
         pcntl_async_signals(true);
 
-        pcntl_signal(SIGTERM, [$this, 'shutDownNow']);
-        pcntl_signal(SIGINT, [$this, 'shutDownNow']);
-        pcntl_signal(SIGQUIT, [$this, 'shutdown']);
-        pcntl_signal(SIGUSR1, [$this, 'killChild']);
-        pcntl_signal(SIGUSR2, [$this, 'pauseProcessing']);
-        pcntl_signal(SIGCONT, [$this, 'unPauseProcessing']);
+        $handlers = [
+            SIGTERM => 'shutdownNow',
+            SIGINT => 'shutdownNow',
+            SIGQUIT => 'shutdown',
+            SIGUSR1 => 'killChild',
+            SIGUSR2 => 'pauseProcessing',
+            SIGCONT => 'unPauseProcessing',
+        ];
+        foreach ($handlers as $signal => $handler) {
+            // If the wait for a job were restarted, the handler would only run once the job had finished
+            pcntl_signal($signal, [$this, $handler], restart_syscalls: false);
+        }
+
         $this->logger->log(\Psr\Log\LogLevel::DEBUG, 'Registered signals');
     }
 
@@ -463,18 +507,20 @@ class Worker
         }
 
         $this->logger->log(\Psr\Log\LogLevel::INFO, 'Killing child at {child}', ['child' => $this->child]);
-        if (exec('ps -o pid,state -p ' . $this->child, $output, $returnCode) && $returnCode != 1) {
-            $this->logger->log(\Psr\Log\LogLevel::DEBUG, 'Child {child} found, killing.', ['child' => $this->child]);
-            posix_kill($this->child, SIGKILL);
-            $this->child = null;
-        } else {
+        if (!posix_kill($this->child, signal: 0)) {
             $this->logger->log(
                 \Psr\Log\LogLevel::INFO,
                 'Child {child} not found, restarting.',
                 ['child' => $this->child],
             );
             $this->shutdown();
+
+            return;
         }
+
+        $this->logger->log(\Psr\Log\LogLevel::DEBUG, 'Child {child} found, killing.', ['child' => $this->child]);
+        posix_kill($this->child, SIGKILL);
+        $this->child = null;
     }
 
     /**

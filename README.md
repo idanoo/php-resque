@@ -405,6 +405,10 @@ version of Resque:
 * `USR2` - Pause worker, no new jobs will be processed
 * `CONT` - Resume worker.
 
+A job killed by `TERM`, `INT` or `USR1` is recorded as failed. Docker, Kubernetes
+and systemd all stop a process with `TERM` by default, so have them send `QUIT`
+if a running job should be left to finish.
+
 ### Process Titles/Statuses ###
 
 The Ruby version of Resque has a nifty feature whereby the process

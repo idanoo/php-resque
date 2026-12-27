@@ -74,12 +74,15 @@ class Job
                 'Supplied $args must be an array.'
             );
         }
-        \Resque\Resque::push($queue, [
+        $pushed = \Resque\Resque::push($queue, [
             'class' => $class,
             'args' => [$args],
             'id' => $id,
             'queue_time' => microtime(true),
         ]);
+        if (!$pushed) {
+            throw new \InvalidArgumentException('Supplied $args cannot be JSON encoded: ' . json_last_error_msg());
+        }
 
         return $id;
     }
@@ -128,11 +131,12 @@ class Job
      */
     public function getArguments()
     {
-        if (!isset($this->payload['args'])) {
+        $args = $this->payload['args'] ?? null;
+        if ($args === null) {
             return [];
         }
 
-        return $this->payload['args'][0];
+        return $args[0];
     }
 
     /**
@@ -142,7 +146,7 @@ class Job
      */
     public function getInstance()
     {
-        if (isset($this->instance) && !is_null($this->instance)) {
+        if ($this->instance !== null) {
             return $this->instance;
         }
 

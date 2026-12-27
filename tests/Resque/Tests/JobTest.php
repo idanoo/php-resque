@@ -436,4 +436,52 @@ class JobTest extends TestCase
         static::assertEquals($job->payload['class'], $newJob->payload['class']);
         static::assertEquals($job->getArguments(), $newJob->getArguments());
     }
+
+    public function testEnqueueRejectsArgumentsThatCannotBeEncoded()
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('UTF-8');
+
+        \Resque\Resque::enqueue('jobs', '\Resque\Test\TestJob', ["\xB1\x31"]);
+    }
+
+    /**
+     * @return array<string, array{array, array}> Arguments of the queued job, then those to dequeue
+     */
+    public static function differentArgsProvider(): array
+    {
+        return [
+            'same values under other keys' => [['foo' => 2, 'bar' => 1], ['foo' => 1, 'bar' => 2]],
+            'only some of the arguments' => [['foo' => 1], ['foo' => 1, 'bar' => 2]],
+            'different nested values' => [['ids' => [1, 2]], ['ids' => [3, 4]]],
+            'strings only equal as numbers' => [['ref' => '007'], ['ref' => '7']],
+            'true and a truthy string' => [['force' => true], ['force' => 'yes']],
+            'an object that cannot be a string' => [['at' => 'now'], ['at' => new \stdClass()]],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('differentArgsProvider')]
+    public function testDequeueLeavesAJobWithDifferentArgs($queued, $dequeued)
+    {
+        \Resque\Resque::enqueue('jobs', '\Resque\Test\TestJobDequeue', $queued);
+
+        static::assertEquals(0, \Resque\Resque::dequeue('jobs', ['\Resque\Test\TestJobDequeue' => $dequeued]));
+        static::assertEquals(1, \Resque\Resque::size('jobs'));
+    }
+
+    public function testDequeueMatchesNestedAndLooselyTypedArgs()
+    {
+        \Resque\Resque::enqueue('jobs', '\Resque\Test\TestJobDequeue', ['user' => 5, 'ids' => ['a' => 1, 'b' => 2]]);
+
+        static::assertEquals(1, \Resque\Resque::dequeue('jobs', [
+            '\Resque\Test\TestJobDequeue' => ['ids' => ['b' => 2, 'a' => 1], 'user' => '5'],
+        ]));
+    }
+
+    public function testDequeueDoesNotConfuseIdsThatLookLikeNumbers()
+    {
+        \Resque\Resque::push('jobs', ['class' => 'TestJob', 'id' => '0e830400451993494058024219903391']);
+
+        static::assertEquals(0, \Resque\Resque::dequeue('jobs', ['TestJob' => '0e462097431906509019562988736854']));
+    }
 }

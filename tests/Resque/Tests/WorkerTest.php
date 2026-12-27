@@ -294,4 +294,92 @@ class WorkerTest extends TestCase
 
         static::assertEquals(1, $worker->getStat('processed'));
     }
+
+    public function testKillChildKillsTheForkedProcess()
+    {
+        if (!function_exists('pcntl_fork')) {
+            static::markTestSkipped('pcntl is required to fork a child');
+        }
+
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            sleep(5);
+            exit(0);
+        }
+
+        $worker = new \Resque\Worker('jobs');
+        $worker->setLogger(new \Resque\Log());
+        (new \ReflectionProperty(\Resque\Worker::class, 'child'))->setValue($worker, $pid);
+        $worker->killChild();
+
+        pcntl_waitpid($pid, $status);
+        static::assertTrue(pcntl_wifsignaled($status));
+    }
+
+    public function testJobKilledByASignalIsRecordedAsFailed()
+    {
+        if (!function_exists('pcntl_fork')) {
+            static::markTestSkipped('pcntl is required to fork a child per job');
+        }
+
+        $worker = new \Resque\Worker('jobs');
+        $worker->setLogger(new \Resque\Log());
+        \Resque\Resque::enqueue('jobs', '\Resque\Test\KilledJob');
+        $worker->work(0);
+
+        static::assertEquals(1, \Resque\Stat::get('failed'));
+        $failure = json_decode($this->redis->lindex('resque:failed', 0), associative: true);
+        static::assertEquals(\Resque\Job\DirtyExitException::class, $failure['exception']);
+        static::assertEquals('Job was killed by signal 9', $failure['error']);
+    }
+
+    public function testBlockingWildcardWorkerWaitsWhenNoQueueExistsYet()
+    {
+        $worker = new \Resque\Worker('*');
+        $worker->setLogger(new \Resque\Log());
+
+        $started = microtime(true);
+        static::assertFalse($worker->reserve(true, 1));
+        static::assertGreaterThan(0.9, microtime(true) - $started);
+    }
+
+    public function testFractionalIntervalIsSleptInFull()
+    {
+        $worker = new FlakyRedisWorker(['jobs']);
+        $worker->setLogger(new \Resque\Log('emergency'));
+
+        // A string, as it is when it comes from INTERVAL. It sleeps once for the outage and once for no job.
+        $started = microtime(true);
+        $worker->work('0.2');
+        static::assertGreaterThan(0.39, microtime(true) - $started);
+    }
+
+    public function testPausedBlockingWorkerSleepsInsteadOfSpinning()
+    {
+        if (!function_exists('pcntl_alarm')) {
+            static::markTestSkipped('pcntl is required to stop a worker that never sleeps');
+        }
+
+        $worker = new \Resque\Worker('jobs');
+        $worker->setLogger(new class($worker) extends \Psr\Log\AbstractLogger {
+            public function __construct(private readonly \Resque\Worker $worker)
+            {
+            }
+
+            public function log($level, $message, array $context = []): void
+            {
+                if ($message === 'Sleeping for {interval}') {
+                    $this->worker->shutdown();
+                }
+            }
+        });
+        $worker->pauseProcessing();
+
+        pcntl_alarm(5);
+        $started = microtime(true);
+        $worker->work(0.2, true);
+        pcntl_alarm(0);
+
+        static::assertGreaterThan(0.19, microtime(true) - $started);
+    }
 }
