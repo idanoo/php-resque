@@ -111,7 +111,9 @@ class Resque
      * @param string $queue The name of the queue to add the job to
      * @param array $item Job description as an array to be JSON encoded
      *
-     * @return bool
+     * @return bool False if the item cannot be JSON encoded
+     *
+     * @throws \Resque\RedisException if the job was not accepted
      */
     public static function push(string $queue, array $item): bool
     {
@@ -121,13 +123,21 @@ class Resque
         }
 
         $redis = self::redis();
-        $redis->multi();
-        $redis->sadd('queues', $queue);
-        $redis->rpush('queue:' . $queue, $encodedItem);
-        $result = $redis->exec();
+        try {
+            $redis->multi();
+            $redis->sadd('queues', $queue);
+            $redis->rpush('queue:' . $queue, $encodedItem);
+            $result = $redis->exec();
+            if (!is_array($result) || (int)($result[1] ?? 0) < 1) {
+                throw new RedisException('Error communicating with Redis: RPUSH was rejected');
+            }
+        } catch (RedisException $e) {
+            // Still inside the MULTI, or holding on to the error, it would break the next command
+            $redis->close();
+            throw $e;
+        }
 
-        // Return true if the job was pushed to the queue, otherwise false
-        return !(!is_array($result) || count($result) < 2 || (int)$result[1] < 1);
+        return true;
     }
 
     /**
@@ -195,7 +205,8 @@ class Resque
             $list[] = 'queue:' . $queue;
         }
 
-        $item = self::redis()->blpop($list, (int)$timeout);
+        // Rounded up, as 0 would block forever and Redis before 6 only takes whole seconds
+        $item = self::redis()->blpop($list, (int)ceil((float)$timeout));
 
         if (!$item) {
             return false;
@@ -361,13 +372,15 @@ class Resque
                 if (
                     $decoded['class'] == $key
                     && count($decodedArgs) > 0
-                    && count(array_diff($decodedArgs, $val)) == 0
+                    // Loose, so that neither the order of the keys nor '1' against 1 matters
+                    && $decodedArgs == $val
                 ) {
                     return true;
                 }
                 // class name with ID, example: item[0] = ['class' => 'id']
             } else {
-                if ($decoded['class'] == $key && $decoded['id'] == $val) {
+                // As strings, or two different IDs like 0e12 and 0e34 would both compare as zero
+                if ($decoded['class'] == $key && (string)($decoded['id'] ?? '') === (string)$val) {
                     return true;
                 }
             }

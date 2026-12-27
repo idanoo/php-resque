@@ -86,4 +86,27 @@ class ResqueTest extends TestCase
         // No collisions across 1000 generated IDs.
         static::assertCount(1000, $ids);
     }
+
+    public function testRejectedPushThrowsAndLeavesTheConnectionUsable()
+    {
+        $this->redis->set('resque:queue:broken', 'not a list');
+
+        try {
+            \Resque\Resque::push('broken', ['class' => 'TestJob']);
+            static::fail('The rejected push did not throw');
+        } catch (\Resque\RedisException $e) {
+            static::assertStringContainsString('RPUSH', $e->getMessage());
+        }
+
+        static::assertTrue(\Resque\Resque::push('jobs', ['class' => 'TestJob']));
+        static::assertEquals(['class' => 'TestJob'], \Resque\Resque::pop('jobs'));
+    }
+
+    public function testBlpopRoundsAFractionalTimeoutUp()
+    {
+        // Truncated to 0 it would block until a job arrived.
+        $started = microtime(true);
+        static::assertFalse(\Resque\Resque::blpop(['jobs'], 0.5));
+        static::assertLessThan(5, microtime(true) - $started);
+    }
 }

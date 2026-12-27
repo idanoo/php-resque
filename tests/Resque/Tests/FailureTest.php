@@ -77,4 +77,16 @@ class FailureTest extends TestCase
         static::assertEquals(1, \Resque\Stat::get('failed:' . (string) $worker));
         static::assertEquals(1, $this->redis->llen('resque:failed'));
     }
+
+    public function testFailureWithANonUtf8MessageIsStillRecorded()
+    {
+        $worker = new \Resque\Worker('jobs');
+        $payload = ['class' => '\Resque\Test\TestJob', 'args' => [[]], 'id' => 'abc123'];
+
+        new \Resque\Failure\ResqueFailureRedis($payload, new \Exception("Bad byte \xB1 here"), $worker, 'jobs');
+
+        $data = json_decode($this->redis->lindex('resque:failed', 0), associative: true);
+        static::assertEquals($payload, $data['payload']);
+        static::assertStringStartsWith('Bad byte ', $data['error']);
+    }
 }

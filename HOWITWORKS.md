@@ -28,7 +28,8 @@ How do the workers process the queues?
    `BLOCKING`), then acts accordingly:
   * Blocking Pop
     1. `\Resque\Worker->reserve()` calls `\Resque\Job::reserveBlocking()` with
-       the entire queue list and the timeout (from `INTERVAL`) as arguments
+       the entire queue list and the timeout (from `INTERVAL`, rounded up to
+       whole seconds) as arguments
     2. `\Resque\Job::reserveBlocking()` calls `Resque::blpop()` (which in turn
        calls Redis' `blpop`, after prepping the queue list for the call, then
        processes the response for consistency with other aspects of the
@@ -77,7 +78,8 @@ How do the workers process the queues?
        separate processes:
       * Worker
         1. The worker waits for the job process to complete
-        2. If the exit status is not 0, the worker calls `\Resque\Job->fail()` with
+        2. If the exit status is not 0, or a signal killed the job (the OOM
+           killer, or `TERM`/`USR1`), the worker calls `\Resque\Job->fail()` with
            a `Resque\Job\DirtyExitException` as its only argument.
         3. `\Resque\Job->fail()` triggers an `onFailure` event
         4. `\Resque\Job->fail()` calls `\Resque\Failure::create()` with the job

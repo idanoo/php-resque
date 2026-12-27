@@ -1,3 +1,15 @@
+# Unreleased
+- Fix `bin/resque` crashing on startup unless `LOGLEVEL` was set
+- Fix a crash when `QUEUE='*'` and `BLOCKING` were set before any queue existed
+- Fix `INTERVAL` below or between whole seconds: polling crashed, blocking waited forever, and an unreachable Redis was retried without a pause
+- Fix a paused worker spinning the CPU when `BLOCKING` was set
+- Fix `TERM`, `INT` and `USR1` only taking effect once the running job had finished. **They now kill it, as documented**, so use `QUIT` to let it finish. They no longer need `ps` to do it either
+- Fix a job killed by a signal, by the OOM killer for one, being counted as processed instead of failed
+- Fix `Resque::enqueue()` returning a job ID with nothing queued. It now throws an `InvalidArgumentException` for arguments that are not valid UTF-8, and a `RedisException` when Redis rejects the job, which it already did for most errors under phpredis
+- Fix a rejected enqueue leaving the connection inside `MULTI`, breaking the commands after it
+- Fix a failure being stored as an empty string when its message was not valid UTF-8
+- Fix `Resque::dequeue()` removing jobs whose arguments had the same values under other keys, or different nested values, or whose ID only looked numerically equal
+
 # 3.5.2 (2026-11-30)
 - Lint against PHP 8.6 in mago
 - Install `ext-redis` in CI with PIE instead of PECL

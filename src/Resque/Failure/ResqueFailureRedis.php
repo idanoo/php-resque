@@ -33,7 +33,8 @@ class ResqueFailureRedis implements ResqueFailureInterface
         $data->backtrace = explode("\n", $exception->getTraceAsString());
         $data->worker = (string)$worker;
         $data->queue = $queue;
-        $data = json_encode($data);
+        // An exception message can hold bytes that are not UTF-8, which would otherwise encode to nothing
+        $data = json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE);
         \Resque\Resque::redis()->rpush('failed', $data);
     }
 }

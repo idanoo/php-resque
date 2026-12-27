@@ -74,12 +74,15 @@ class Job
                 'Supplied $args must be an array.'
             );
         }
-        \Resque\Resque::push($queue, [
+        $pushed = \Resque\Resque::push($queue, [
             'class' => $class,
             'args' => [$args],
             'id' => $id,
             'queue_time' => microtime(true),
         ]);
+        if (!$pushed) {
+            throw new \InvalidArgumentException('Supplied $args cannot be JSON encoded: ' . json_last_error_msg());
+        }
 
         return $id;
     }
