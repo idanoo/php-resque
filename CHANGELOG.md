@@ -1,4 +1,4 @@
-# Unreleased
+# 3.6.0 (2026-12-27)
 - Fix `bin/resque` crashing on startup unless `LOGLEVEL` was set
 - Fix a crash when `QUEUE='*'` and `BLOCKING` were set before any queue existed
 - Fix `INTERVAL` below or between whole seconds: polling crashed, blocking waited forever, and an unreachable Redis was retried without a pause
